@@ -1,0 +1,72 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Monitor WiFi (TCP 83)",
+            "detail": "Log en vivo sin cable: historial + lineas al vuelo, a logs/*.txt",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy", "Bypass",
+                "-File", "${workspaceFolder}\\tools\\wifilog.ps1",
+                "${input:robotIp}"
+            ],
+            "problemMatcher": [],
+            "presentation": { "panel": "dedicated", "clear": true }
+        },
+        {
+            "label": "Monitor USB (COM5)",
+            "detail": "Solo si hay cable puesto al ESP32-CAM (la base CH340)",
+            "type": "shell",
+            "command": "C:\\Users\\jespe\\AppData\\Local\\Programs\\Python\\Python313\\Scripts\\pio.exe",
+            "args": ["device", "monitor", "-p", "COM5", "-b", "115200"],
+            "options": { "cwd": "${workspaceFolder}\\esp32cam" },
+            "problemMatcher": [],
+            "presentation": { "panel": "dedicated", "clear": true }
+        },
+        {
+            "label": "Log HTTP (/logs)",
+            "detail": "Descarga el anillo RAM completo por HTTP",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-Command",
+                "curl.exe -s http://${input:robotIp}/logs"
+            ],
+            "problemMatcher": [],
+            "presentation": { "panel": "dedicated", "clear": true }
+        },
+        {
+            "label": "Diag HTTP (/diag)",
+            "detail": "Contadores: heap, RSSI, ordenes, perdidas de log",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-Command",
+                "curl.exe -s http://${input:robotIp}/diag"
+            ],
+            "problemMatcher": [],
+            "presentation": { "panel": "dedicated", "clear": true }
+        },
+        {
+            "label": "Compilar (PCHOME, pio 6.1.19)",
+            "type": "shell",
+            "command": "C:\\Users\\jespe\\AppData\\Local\\Programs\\Python\\Python313\\Scripts\\pio.exe",
+            "args": ["run", "-e", "esp32cam"],
+            "options": { "cwd": "${workspaceFolder}\\esp32cam" },
+            "group": "build",
+            "problemMatcher": []
+        }
+    ],
+    "inputs": [
+        {
+            "id": "robotIp",
+            "type": "promptString",
+            "description": "IP del robot (http://<ip>/info la muestra)",
+            "default": "192.168.1.50"
+        }
+    ]
+}

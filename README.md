@@ -120,6 +120,35 @@ solo: consulta el release, compara la marca de version del UNO con `uno.txt` y, 
 difiere, baja `uno.hex` y lo programa. `/update` sube el firmware del ESP32 (con el
 enlace justo conviene grabar por USB con `esptool`, que no depende del WiFi).
 
+## Log del robot sin cable (v1.39)
+
+Con el cable puesto el robot se reinicia, asi que en una prueba real se va a
+ciegas. Desde v1.39 todo lo que el firmware registra queda en tres sitios a la vez:
+
+| Destino | Para que |
+|---|---|
+| `GET /logs` (RAM, 24 KB) | la sesion completa, con el uptime al principio de cada linea |
+| `GET /log` (RAM RTC, 4 KB) | corto, pero sobrevive a reinicios, WDT y brownout |
+| TCP **puerto 83** | monitor en vivo, sin cable |
+
+Formato de linea: `[123.456]uno: -> 92 FWD` (uptime en segundos, tag y mensaje).
+
+En VS Code: `Terminal -> Run Task -> Monitor WiFi (TCP 83)`. O a mano:
+
+```
+.\tools\wifilog.ps1 192.168.1.50             # consola + logs\robot-*.txt
+curl.exe http://192.168.1.50/logs            # volcado completo por HTTP
+curl.exe "http://192.168.1.50/logs?n=200"    # solo la cola
+curl.exe http://192.168.1.50/diag            # contadores en JSON
+```
+
+Que se registra: el arranque con su causa (`POWERON`, `BROWNOUT`, `TASK_WDT`...)
+y el heap libre/minimo, cada cambio de orden hacia el UNO, las tramas `D:`/`L:`
+que manda el UNO, los cambios de estado del WiFi con RSSI, el OTA y un latido
+cada 15 s con `loopmax` (el peor `loop()` de la ventana). Si el latido desaparece,
+el robot se colgo; si en mitad de una prueba aparece `== arranque: BROWNOUT ==`,
+el problema es la alimentacion (picos de los motores), no el software.
+
 El firmware del ESP32-CAM (carpeta `esp32cam/`) se une a la red WiFi en modo
 `STA`. Red usada: `INFINITUM181E` (la clave no se incluye en este repo publico).
 

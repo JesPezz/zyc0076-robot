@@ -20,6 +20,13 @@
 #include <strings.h>      // strncasecmp del handshake WebSocket
 #include <mbedtls/sha1.h>    // Sec-WebSocket-Accept (ya enlazado por el TLS)
 #include <mbedtls/base64.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+// Registro: se define mas abajo (necesita g_unoBusy), pero se usa desde el
+// arranque y desde el enlace con el UNO, asi que va declarado aqui.
+static void logf(const char* fmt, ...);
+static void logt(const char* tag, const char* fmt, ...);
 
 // ---------------------------------------------------------------- enlace UNO
 #define UNO_HDR 0xA5
@@ -38,8 +45,15 @@ enum : uint8_t {
     O_UNOOTA = 254          // el UNO salta a su bootloader (optiboot) para programarse
 };
 
+// Contadores de diagnostico (se sirven en /diag y en el latido del log).
+static uint32_t g_unoTx = 0;       // paquetes escritos al UNO
+static uint32_t g_orders = 0;      // cambios de orden (no keepalives)
+static uint32_t g_wifiReconn = 0;  // enlaces WiFi conseguidos
+static uint32_t g_loopMaxUs = 0;   // peor vuelta del loop() en la ventana del latido
+
 static inline void unoSend(uint8_t order) {
     uint8_t p[3] = {UNO_HDR, order, UNO_TAIL};
+    g_unoTx++;
     Serial.write(p, 3);
 }
 
@@ -70,8 +84,25 @@ static uint8_t g_order = O_STOP;
 static unsigned long g_remoteMs = 0;  // ultima orden recibida por WiFi
 static bool g_unoBusy = false;        // OTA del UNO en curso: no enviar nada al UART0
 
+static const char* ordenNombre(uint8_t o) {
+    switch (o) {
+        case O_STOP: return "STOP";      case O_FWD: return "FWD";
+        case O_BACK: return "BACK";      case O_LEFT: return "LEFT";
+        case O_RIGHT: return "RIGHT";    case O_UPLEFT: return "UPLEFT";
+        case O_DOWNLEFT: return "DOWNLEFT"; case O_UPRIGHT: return "UPRIGHT";
+        case O_DOWNRIGHT: return "DOWNRIGHT"; case O_CCW: return "CCW";
+        case O_CW: return "CW";          case O_M1: return "MOD1";
+        case O_M2: return "MOD2";        case O_M3: return "MOD3";
+        case O_M4: return "MOD4";        case O_SVL: return "SVL";
+        case O_SVR: return "SVR";        case O_SVC: return "SVC";
+        case O_UNOOTA: return "UNOOTA";  default: return "?";
+    }
+}
+
 static inline void unoOrder(uint8_t o) {
     if (o == g_order) return;
+    g_orders++;
+    logt("uno", "-> %u %s", (unsigned)o, ordenNombre(o));
     g_order = o;
     unoSend(o);
 }
@@ -178,7 +209,7 @@ static bool cameraInit() {
 }
 
 static void streamHandler() {
-    Serial.println("STR: entrada");
+    logt("cam", "stream: entrada");
     WiFiClient client = camServer.client();
     client.setNoDelay(true);
     client.print(F("HTTP/1.1 200 OK\r\n"
@@ -187,13 +218,13 @@ static void streamHandler() {
     int n = 0;
     while (client.connected()) {
         camera_fb_t* fb = esp_camera_fb_get();
-        if (!fb) { Serial.println("STR: fb NULL"); break; }
-        if (n == 0) Serial.printf("STR: fb len=%u fmt=%u %ux%u\n", (unsigned)fb->len, fb->format, fb->width, fb->height);
+        if (!fb) { logt("cam", "stream: fb NULL"); break; }
+        if (n == 0) logt("cam", "stream: fb len=%u fmt=%u %ux%u", (unsigned)fb->len, (unsigned)fb->format, fb->width, fb->height);
         uint8_t* jpg = nullptr;
         size_t len = 0;
         bool ok = frame2jpg(fb, 16, &jpg, &len);  // JPEG por software (RGB565); q16 = frames ~30% menores
         esp_camera_fb_return(fb);
-        if (n == 0) Serial.printf("STR: frame2jpg=%d len=%u\n", (int)ok, (unsigned)len);
+        if (n == 0) logt("cam", "stream: frame2jpg=%d len=%u", (int)ok, (unsigned)len);
         n++;
         if (!ok) break;
         client.printf("--%s\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
@@ -270,8 +301,7 @@ static void wifiRetry() {
     WiFi.mode(WIFI_STA);
     delay(100);
     WiFi.begin(n2.ssid, n2.pass);
-    Serial.printf("wifi: reintento %u/%d con %s\n", (unsigned)g_netTries,
-                  WIFI_TRIES_PER_NET, n2.ssid);
+    logt("wifi", "reintento %u/%d con %s", (unsigned)g_netTries, WIFI_TRIES_PER_NET, n2.ssid);
 }
 
 static void otaBegin() {
@@ -284,7 +314,7 @@ static void otaBegin() {
 // Al arrancar se consulta el ultimo release de GitHub; si su tag es mayor que
 // FW_VERSION se descarga el asset GH_ASSET y se flashea. No hace falta cable ni
 // subir nada al dispositivo: basta publicar un release nuevo.
-#define FW_VERSION "1.38"
+#define FW_VERSION "1.39"
 #define GH_REPO "JesPezz/zyc0076-robot"
 #define GH_ASSET "firmware.bin"
 #define UNO_ASSET_HEX "uno.hex"   // sketch del UNO ya compilado
@@ -306,8 +336,8 @@ static int versionNum(const String& v) {
 static void tlsProbe() {
     WiFiClient plain;
     bool tcp = plain.connect("api.github.com", 443);
-    Serial.printf("TLS: TCP=%d heap=%u max=%u\n", (int)tcp, (unsigned)ESP.getFreeHeap(),
-                  (unsigned)ESP.getMaxAllocHeap());
+    logt("tls", "TCP=%d heap=%u max=%u", (int)tcp, (unsigned)ESP.getFreeHeap(),
+         (unsigned)ESP.getMaxAllocHeap());
     if (tcp) plain.stop();
 
     WiFiClientSecure c;
@@ -316,9 +346,9 @@ static void tlsProbe() {
     bool ok = c.connect("api.github.com", 443);
     char err[160] = {0};
     int e = c.lastError(err, sizeof(err));
-    Serial.printf("TLS: handshake=%d en %lums err=%d [%s] heap=%u max=%u\n",
-                  (int)ok, millis() - t0, e, err, (unsigned)ESP.getFreeHeap(),
-                  (unsigned)ESP.getMaxAllocHeap());
+    logt("tls", "handshake=%d en %lums err=%d [%s] heap=%u max=%u",
+         (int)ok, millis() - t0, e, err, (unsigned)ESP.getFreeHeap(),
+         (unsigned)ESP.getMaxAllocHeap());
     if (ok) c.stop();
 }
 
@@ -329,7 +359,7 @@ static bool githubGet(const String& url, String& body) {
     for (int intento = 0; intento < 3; intento++) {
         IPAddress ip;
         if (!WiFi.hostByName("api.github.com", ip)) {
-            Serial.printf("OTA: no resuelve api.github.com (intento %d)\n", intento + 1);
+            logt("ota", "no resuelve api.github.com (intento %d)", intento + 1);
             delay(800);
             continue;
         }
@@ -346,7 +376,7 @@ static bool githubGet(const String& url, String& body) {
             https.end();
             return true;
         }
-        Serial.printf("OTA: GitHub HTTP %d (intento %d)\n", code, intento + 1);
+        logt("ota", "GitHub HTTP %d (intento %d)", code, intento + 1);
         https.end();
         delay(800);
     }
@@ -390,18 +420,18 @@ static void otaDesdeRelease() {
     BP32.enableNewBluetoothConnections(false);  // el escaneo BT se come aire del WiFi
     Release rel;
     if (!releaseFetch(rel) || versionNum(rel.tag) <= versionNum(FW_VERSION)) {
-        Serial.printf("OTA: al dia (%s <= v%s)\n", rel.tag.c_str(), FW_VERSION);
+        logt("ota", "al dia (%s <= v%s)", rel.tag.c_str(), FW_VERSION);
         BP32.enableNewBluetoothConnections(true);
         return;
     }
     String url = rel.espUrl;
     if (url.isEmpty()) {
-        Serial.printf("OTA: release %s sin %s\n", rel.tag.c_str(), GH_ASSET);
+        logt("ota", "release %s sin %s", rel.tag.c_str(), GH_ASSET);
         BP32.enableNewBluetoothConnections(true);
         return;
     }
 
-    Serial.printf("OTA: actualizando desde %s\n", url.c_str());
+    logt("ota", "actualizando desde %s", url.c_str());
     unoSend(O_STOP);  // el UNO mantiene la ultima orden: parar antes del bloqueo
     g_order = O_STOP;
     gestoOta();       // aviso: empieza la actualizacion
@@ -411,7 +441,7 @@ static void otaDesdeRelease() {
 
     HTTPClient https;
     if (!https.begin(client, url)) {
-        Serial.println("OTA: no se pudo abrir la descarga");
+        logt("ota", "no se pudo abrir la descarga");
         BP32.enableNewBluetoothConnections(true);
         gestoOta();
         return;
@@ -420,7 +450,7 @@ static void otaDesdeRelease() {
     int code = https.GET();
     int len = https.getSize();
     if (code != HTTP_CODE_OK || len <= 0) {
-        Serial.printf("OTA: descarga HTTP %d, tamano %d\n", code, len);
+        logt("ota", "descarga HTTP %d, tamano %d", code, len);
         https.end();
         BP32.enableNewBluetoothConnections(true);
         gestoOta();
@@ -431,16 +461,16 @@ static void otaDesdeRelease() {
     if (Update.begin(len)) {
         size_t written = Update.writeStream(*https.getStreamPtr());
         ok = (written == (size_t)len) && Update.end();
-        if (!ok) Serial.printf("OTA: escrito %u/%d (%s)\n", (unsigned)written, len, Update.errorString());
+        if (!ok) logt("ota", "escrito %u/%d (%s)", (unsigned)written, len, Update.errorString());
     } else {
-        Serial.printf("OTA: Update.begin fallo (%s)\n", Update.errorString());
+        logt("ota", "Update.begin fallo (%s)", Update.errorString());
     }
     https.end();
     BP32.enableNewBluetoothConnections(true);  // se acabo la descarga: vuelve el escaneo
 
     gestoOta();  // aviso: termino la actualizacion
     if (ok) {
-        Serial.println("OTA: OK, reiniciando");
+        logt("ota", "OK, reiniciando");
         delay(200);
         ESP.restart();
     }
@@ -466,28 +496,181 @@ static char g_unoVer[8] = "";          // marcador de version del sketch del UNO
 static int g_line[3] = {-1, -1, -1};   // sensores de linea A0/A1/A2 del UNO
 static int g_modo = 0;
 
-// --- registro en memoria RTC: sobrevive a los reinicios (no a un corte de corriente)
+// --- registro: anillo en RAM RTC (sobrevive a los reinicios) + anillo en RAM (la
+// sesion entera) + cola hacia un sink TCP en el puerto 83. Todo lo que entra por
+// logt()/logf() queda en los tres sitios y ademas sale por el UART0 si hay cable.
+// Asi se puede seguir el robot en una prueba real sin conectarle nada.
 #include <stdarg.h>
-#define LOG_SZ 6000
+#define LOG_SZ 4096          // anillo RTC: la RAM lenta son 8 KB y la comparte la radio
+#define LOGRAM_SZ 20480      // anillo RAM: cubre una prueba completa (va en el heap)
+#define LOGQ_SZ 4096         // cola del sink TCP (si el lector no da abasto, se descarta)
 #define LOG_MAGIC 0x5A434C47u
+
 RTC_NOINIT_ATTR static char g_log[LOG_SZ];
 RTC_NOINIT_ATTR static uint32_t g_logMagic, g_logHead, g_logLen;
+RTC_NOINIT_ATTR static uint32_t g_bootN;   // arranques desde el ultimo corte de bateria
 
-static void logf(const char* fmt, ...) {
-    char b[160];
+// Los dos anillos grandes van en el heap: en .bss no caben (dram0_0_seg va justo
+// y el enlazador se pasa). logBufsInit() se llama al principio de setup().
+static char* g_logRam = nullptr;
+static uint32_t g_logRamHead, g_logRamLen;
+static char* g_logQ = nullptr;
+static uint32_t g_logQHead, g_logQLen;
+static uint16_t g_logQDrop;
+static volatile bool g_logCliOn = false;   // hay alguien escuchando en el 83
+static portMUX_TYPE g_logMux = portMUX_INITIALIZER_UNLOCKED;
+
+static void logBufsInit() {
+    if (!g_logRam) g_logRam = (char*)malloc(LOGRAM_SZ);
+    if (!g_logQ) g_logQ = (char*)malloc(LOGQ_SZ);
+}
+
+static void logRingPush(char* buf, uint32_t sz, uint32_t* head, uint32_t* len, const char* s, int n) {
+    for (int i = 0; i < n; i++) {
+        buf[*head] = s[i];
+        *head = (*head + 1) % sz;
+        if (*len < sz) (*len)++;
+    }
+}
+
+static void logRaw(const char* s, int n) {
+    if (n <= 0) return;
+    portENTER_CRITICAL(&g_logMux);
+    if (g_logMagic != LOG_MAGIC) {
+        g_logMagic = LOG_MAGIC;
+        g_logHead = g_logLen = 0;
+        g_logRamHead = g_logRamLen = 0;
+        g_logQHead = g_logQLen = 0;
+        g_logQDrop = 0;
+        g_bootN = 0;
+    }
+    logRingPush(g_log, LOG_SZ, &g_logHead, &g_logLen, s, n);
+    if (g_logRam) logRingPush(g_logRam, LOGRAM_SZ, &g_logRamHead, &g_logRamLen, s, n);
+    if (g_logCliOn && g_logQ) {          // sin lector no se gasta ni un ciclo
+        if (g_logQLen + (uint32_t)n <= LOGQ_SZ) {
+            for (int i = 0; i < n; i++) {
+                g_logQ[g_logQHead] = s[i];
+                g_logQHead = (g_logQHead + 1) % LOGQ_SZ;
+            }
+            g_logQLen += n;
+        } else {
+            g_logQDrop++;
+        }
+    }
+    portEXIT_CRITICAL(&g_logMux);
+    if (!g_unoBusy) Serial.write((const uint8_t*)s, n);   // y tambien por el puerto serie
+}
+
+// Formato: "[12.345]tag: mensaje" — el tiempo es el uptime, que es lo unico que
+// hay (sin NTP). Sirve para medir latencias y ver donde se cuelga.
+static void vlog(char lvl, const char* tag, const char* fmt, va_list ap) {
+    char msg[192];
+    int n = vsnprintf(msg, sizeof(msg), fmt, ap);
+    if (n < 0) return;
+    if (n > (int)sizeof(msg) - 1) n = sizeof(msg) - 1;
+    while (n > 0 && (msg[n - 1] == '\n' || msg[n - 1] == '\r')) n--;
+    unsigned long ms = millis();
+    char line[256];
+    int m = snprintf(line, sizeof(line), "[%lu.%03lu]%c%s: %.*s\n",
+                     ms / 1000UL, ms % 1000UL, lvl, tag, n, msg);
+    if (m <= 0) return;
+    logRaw(line, m < (int)sizeof(line) ? m : (int)sizeof(line));
+}
+
+static void logt(const char* tag, const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(b, sizeof(b), fmt, ap);
+    vlog(' ', tag, fmt, ap);
     va_end(ap);
-    if (n <= 0) return;
-    if (n > (int)sizeof(b) - 1) n = sizeof(b) - 1;
-    if (g_logMagic != LOG_MAGIC) { g_logMagic = LOG_MAGIC; g_logHead = 0; g_logLen = 0; }
-    for (int i = 0; i < n; i++) {
-        g_log[g_logHead] = b[i];
-        g_logHead = (g_logHead + 1) % LOG_SZ;
-        if (g_logLen < LOG_SZ) g_logLen++;
+}
+
+static void logf(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vlog(' ', "app", fmt, ap);
+    va_end(ap);
+}
+
+// ------------------------------------------------ monitor por red (TCP 83)
+// La tarea del sink es la unica que escribe en el socket: si el cliente deja de
+// leer, se bloquea ella y no el loop(), que es lo que mueve el robot.
+static WiFiServer logSrv(83);
+static bool g_logTaskOn = false;
+
+static size_t logQPop(char* dst, size_t max) {
+    size_t k = 0;
+    portENTER_CRITICAL(&g_logMux);
+    while (k < max && g_logQLen) {
+        dst[k++] = g_logQ[(g_logQHead + LOGQ_SZ - g_logQLen) % LOGQ_SZ];
+        g_logQLen--;
     }
-    if (!g_unoBusy) Serial.write((const uint8_t*)b, n);   // y tambien por el puerto serie
+    portEXIT_CRITICAL(&g_logMux);
+    return k;
+}
+
+static void logTask(void*) {
+    char buf[512], pre[1600];
+    for (;;) {
+        if (!logSrv.hasClient()) {
+            g_logCliOn = false;
+            vTaskDelay(pdMS_TO_TICKS(250));
+            continue;
+        }
+        WiFiClient c = logSrv.accept();
+        if (!c) { vTaskDelay(pdMS_TO_TICKS(250)); continue; }
+        c.setNoDelay(true);
+        // descartar lo que quedara de una conexion anterior (el historial va abajo)
+        portENTER_CRITICAL(&g_logMux);
+        g_logQHead = g_logQLen = 0;
+        portEXIT_CRITICAL(&g_logMux);
+        // contexto: lo ultimo que ya estaba en el anillo antes de conectar
+        uint32_t n = 0;
+        portENTER_CRITICAL(&g_logMux);
+        if (g_logRam) {
+            n = g_logRamLen < sizeof(pre) ? g_logRamLen : sizeof(pre);
+            for (uint32_t i = 0; i < n; i++)
+                pre[i] = g_logRam[(g_logRamHead + LOGRAM_SZ - n + i) % LOGRAM_SZ];
+        }
+        portEXIT_CRITICAL(&g_logMux);
+        c.printf("\n== monitor v%s uptime %lus (historial de %u B) ==\n",
+                 FW_VERSION, millis() / 1000, (unsigned)n);
+        if (n) c.write((const uint8_t*)pre, n);
+        g_logCliOn = true;
+        while (c.connected()) {
+            size_t k = logQPop(buf, sizeof(buf));
+            if (k) {
+                if (c.write((const uint8_t*)buf, k) != k) break;
+            } else {
+                vTaskDelay(pdMS_TO_TICKS(40));
+            }
+        }
+        g_logCliOn = false;
+        c.stop();
+    }
+}
+
+static void logNetBegin() {
+    logSrv.begin();
+    logSrv.setNoDelay(true);
+    if (g_logTaskOn) return;
+    g_logTaskOn = true;
+    xTaskCreatePinnedToCore(logTask, "logtcp", 4096, nullptr, 1, nullptr, 0);
+}
+
+static const char* resetNombre(int r) {
+    switch (r) {
+        case ESP_RST_POWERON: return "POWERON";
+        case ESP_RST_EXT: return "EXT";
+        case ESP_RST_SW: return "SW";
+        case ESP_RST_PANIC: return "PANIC";
+        case ESP_RST_INT_WDT: return "INT_WDT";
+        case ESP_RST_TASK_WDT: return "TASK_WDT";
+        case ESP_RST_WDT: return "WDT";
+        case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+        case ESP_RST_BROWNOUT: return "BROWNOUT";
+        case ESP_RST_SDIO: return "SDIO";
+        default: return "?";
+    }
 }                 // 0 manual, 1 obstaculos, 2 seguir, 3 linea
                                        // (lo recuerda el ESP32: el UNO no lo reporta)
 static void sonarRead() {
@@ -508,6 +691,13 @@ static void sonarRead() {
                 if (sscanf(line.c_str() + 2, "%d,%d,%d", &a, &b, &d) == 3) {
                     g_line[0] = a; g_line[1] = b; g_line[2] = d;
                 }
+            }
+            // traza del enlace con el UNO: como mucho una linea por segundo, para
+            // que el anillo no se llene con el sonar a 10 Hz
+            static unsigned long lastTrace = 0;
+            if (line.length() && millis() - lastTrace > 1000) {
+                lastTrace = millis();
+                logt("uno", "<- %s", line.c_str());
             }
             line = "";
         } else if (c != '\r' && line.length() < 24) {
@@ -808,6 +998,56 @@ static void handleLog() {
     uiServer.send(200, "text/plain", out);
 }
 
+// GET /logs[?n=200] -> anillo en RAM: la sesion completa, con horas de uptime.
+// (/log es el anillo RTC: corto pero sobrevive a los reinicios y a un crash.)
+static void handleLogs() {
+    char buf[512];
+    uint32_t len, head;
+    if (!g_logRam) { uiServer.send(500, "text/plain", "sin buffer de log"); return; }
+    portENTER_CRITICAL(&g_logMux);
+    len = g_logRamLen;
+    head = g_logRamHead;
+    portEXIT_CRITICAL(&g_logMux);
+    if (uiServer.hasArg("n")) {              // solo la cola, para mirar al vuelo
+        long k = uiServer.arg("n").toInt();
+        if (k > 0 && (uint32_t)k < len) len = k;
+    }
+    uiServer.sendHeader("Cache-Control", "no-store");
+    uiServer.setContentLength(len);
+    uiServer.send(200, "text/plain; charset=utf-8", "");
+    uint32_t start = (head + LOGRAM_SZ - len) % LOGRAM_SZ;
+    for (uint32_t i = 0; i < len;) {
+        uint32_t take = len - i;
+        if (take > sizeof(buf)) take = sizeof(buf);
+        if (start + take > LOGRAM_SZ) take = LOGRAM_SZ - start;   // sin cruzar el final
+        portENTER_CRITICAL(&g_logMux);
+        memcpy(buf, g_logRam + start, take);
+        portEXIT_CRITICAL(&g_logMux);
+        uiServer.sendContent(buf, take);
+        start = (start + take) % LOGRAM_SZ;
+        i += take;
+    }
+}
+
+// GET /diag -> contadores en JSON: para ver de un golpe si el robot esta vivo,
+// si el UNO contesta y si se perdieron lineas del log.
+static void handleDiag() {
+    char b[384];
+    snprintf(b, sizeof(b),
+             "{\"fw\":\"%s\",\"uptime_s\":%lu,\"arranques\":%lu,\"heap\":%u,\"heap_min\":%u,"
+             "\"loop_max_us\":%lu,\"wifi\":%d,\"rssi\":%d,\"ssid\":\"%s\",\"ip\":\"%s\","
+             "\"ordenes\":%lu,\"uno_tx\":%lu,\"wifi_enlaces\":%lu,\"log_drop\":%u,"
+             "\"log_ram\":%lu,\"uno_ver\":\"%s\",\"dist_cm\":%d}",
+             FW_VERSION, millis() / 1000, (unsigned long)g_bootN,
+             (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
+             (unsigned long)g_loopMaxUs, (int)WiFi.status(), WiFi.RSSI(),
+             WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(),
+             (unsigned long)g_orders, (unsigned long)g_unoTx,
+             (unsigned long)g_wifiReconn, (unsigned)g_logQDrop,
+             (unsigned long)g_logRamLen, g_unoVer, g_distCm);
+    uiServer.send(200, "application/json", b);
+}
+
 // GET /checkupdate -> consulta el release y actualiza al momento (boton ACT.)
 static void handleCheckupdate() {
     Release r;
@@ -1039,12 +1279,12 @@ static void unoOtaDone() {
 // Si el UNO no habla no se toca nada: no se puede programar lo que no responde.
 static bool unoDesdeRelease() {
     for (int i = 0; i < 60 && !g_unoVer[0]; i++) { sonarRead(); delay(20); }
-    if (!g_unoVer[0]) { Serial.println("UNO: no reporta version, no se toca"); return false; }
+    if (!g_unoVer[0]) { logt("unoprog", "no reporta version, no se toca"); return false; }
 
     BP32.enableNewBluetoothConnections(false);
     Release rel;
     if (!releaseFetch(rel) || rel.unoHexUrl.isEmpty() || rel.unoVerUrl.isEmpty()) {
-        Serial.printf("UNO: release %s sin %s/%s\n", rel.tag.c_str(), UNO_ASSET_HEX, UNO_ASSET_VER);
+        logt("unoprog", "release %s sin %s/%s", rel.tag.c_str(), UNO_ASSET_HEX, UNO_ASSET_VER);
         BP32.enableNewBluetoothConnections(true);
         return false;
     }
@@ -1053,18 +1293,18 @@ static bool unoDesdeRelease() {
     if (!githubGet(rel.unoVerUrl, ver)) { BP32.enableNewBluetoothConnections(true); return false; }
     ver.trim();
     if (ver == g_unoVer) {
-        Serial.printf("UNO: al dia (%s)\n", g_unoVer);
+        logt("unoprog", "al dia (%s)", g_unoVer);
         BP32.enableNewBluetoothConnections(true);
         return false;
     }
 
     String hex;
     if (!githubGet(rel.unoHexUrl, hex)) {
-        Serial.println("UNO: no se pudo bajar el .hex");
+        logt("unoprog", "no se pudo bajar el .hex");
         BP32.enableNewBluetoothConnections(true);
         return false;
     }
-    Serial.printf("UNO: actualizando %s -> %s (%u bytes)\n", g_unoVer, ver.c_str(), (unsigned)hex.length());
+    logt("unoprog", "actualizando %s -> %s (%u bytes)", g_unoVer, ver.c_str(), (unsigned)hex.length());
     BP32.enableNewBluetoothConnections(true);   // el .hex ya esta en RAM: vuelve el escaneo
 
     gestoOta();
@@ -1078,7 +1318,7 @@ static bool unoDesdeRelease() {
     }
     g_unoBusy = false;
     gestoOta();
-    Serial.println(ok ? "UNO: OK" : "UNO: fallo al programar");
+    logt("unoprog", ok ? "OK" : "fallo al programar");
     return ok;
 }
 
@@ -1192,11 +1432,11 @@ static void httpUpdateUpload() {
     if (up.status == UPLOAD_FILE_START) {
         // sin escaneo BT: la radio es la misma y el aire se reparte
         BP32.enableNewBluetoothConnections(false);
-        if (!Update.begin(UPDATE_SIZE_UNKNOWN)) Update.printError(Serial);
+        if (!Update.begin(UPDATE_SIZE_UNKNOWN)) logt("ota", "begin: %s", Update.errorString());
     } else if (up.status == UPLOAD_FILE_WRITE) {
-        if (Update.write(up.buf, up.currentSize) != up.currentSize) Update.printError(Serial);
+        if (Update.write(up.buf, up.currentSize) != up.currentSize) logt("ota", "write: %s", Update.errorString());
     } else if (up.status == UPLOAD_FILE_END) {
-        if (!Update.end(true)) Update.printError(Serial);
+        if (!Update.end(true)) logt("ota", "end: %s", Update.errorString());
     }
 }
 
@@ -1213,6 +1453,8 @@ static void httpBegin() {
     uiServer.on("/unoupdate", HTTP_GET, handleUnoUpdate);
     uiServer.on("/info", HTTP_GET, handleInfo);
     uiServer.on("/log", HTTP_GET, handleLog);
+    uiServer.on("/logs", HTTP_GET, handleLogs);
+    uiServer.on("/diag", HTTP_GET, handleDiag);
     uiServer.on("/checkupdate", HTTP_GET, handleCheckupdate);
     uiServer.on("/capture", HTTP_GET, handleCapture);
     uiServer.on("/control", HTTP_GET, handleControl);
@@ -1223,15 +1465,20 @@ static void httpBegin() {
     uiServer.on("/update", HTTP_POST, httpUpdateDone, httpUpdateUpload);
     uiServer.begin();
     wsServer.begin();   // control por WebSocket (la pagina pasa de una conexion por orden a una sola)
+    logNetBegin();      // monitor por TCP 83 (sin cable, en pruebas reales)
 }
 
 // --------------------------------------------------------------- arduino api
 void setup() {
+    logBufsInit();          // anillos grandes en el heap: antes de cualquier log
     Serial.begin(115200);
     // La RAM RTC sobrevive a reinicios pero no a un corte de bateria: si venimos de
     // un crash, guarda el anillo anterior en NVS (una escritura por incidencia).
     esp_reset_reason_t rr = esp_reset_reason();
-    if (rr == ESP_RST_PANIC || rr == ESP_RST_TASK_WDT || rr == ESP_RST_INT_WDT || rr == ESP_RST_WDT) {
+    // Brownout incluido: con 2x18650 y 4 motores, "se reinicia solo" casi siempre
+    // es la tension. Guardar el anillo anterior permite ver que paso antes.
+    if (rr == ESP_RST_PANIC || rr == ESP_RST_TASK_WDT || rr == ESP_RST_INT_WDT ||
+        rr == ESP_RST_WDT || rr == ESP_RST_BROWNOUT) {
         Preferences p;
         if (p.begin("crashlog", false)) {
             p.putBytes("prev", g_log, LOG_SZ);
@@ -1240,7 +1487,10 @@ void setup() {
             p.end();
         }
     }
-    logf("\n== arranque: reason=%d heap=%u ==\n", (int)rr, (unsigned)ESP.getFreeHeap());
+    logt("boot", "== arranque: %s(%d) heap=%u min=%u fw=%s ==",
+         resetNombre((int)rr), (int)rr, (unsigned)ESP.getFreeHeap(),
+         (unsigned)ESP.getMinFreeHeap(), FW_VERSION);
+    g_bootN++;   // 1 tras un corte de bateria; el primer logRaw ya lo puso a 0
     pinMode(LED_PIN, OUTPUT);
     digitalWrite(LED_PIN, LOW);  // arranca apagado: se enciende desde la pagina (LUZ)
     unoSend(O_STOP);
@@ -1264,6 +1514,7 @@ void setup() {
 }
 
 void loop() {
+    unsigned long tLoop = micros();
     if (BP32.update()) processControllers();
     sonarRead();  // distancia del UNO (linea "D:<cm>")
 
@@ -1284,10 +1535,32 @@ void loop() {
     static unsigned long last = 0;
     if (!g_unoBusy && millis() - last > 200) { last = millis(); unoSend(g_order); }
 
-    static unsigned long lastHb = 0;
-    if (millis() - lastHb > 30000) {
-        lastHb = millis();
-        logf("hb %lus heap=%u wifi=%d modo=%d %s ip=%s\n", millis() / 1000, (unsigned)ESP.getFreeHeap(), (int)WiFi.status(), g_modo, WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+    // Estado del WiFi: se registra solo cuando cambia. Un corte en mitad de una
+    // prueba aparece aqui como "cae" + "enlace", con la hora del uptime.
+    static int wlPrev = -1;
+    int wl = (int)WiFi.status();
+    if (wl != wlPrev) {
+        if (wl == WL_CONNECTED) {
+            if (wlPrev != -1) g_wifiReconn++;
+            logt("wifi", "enlace %s ip=%s rssi=%d", WiFi.SSID().c_str(),
+                 WiFi.localIP().toString().c_str(), WiFi.RSSI());
+        } else if (wlPrev == WL_CONNECTED) {
+            logt("wifi", "cae: estado %d", wl);
+        }
+        wlPrev = wl;
     }
+
+    // Latido: si deja de salir, el robot se colgo (y el hueco dice cuando).
+    static unsigned long lastHb = 0;
+    if (millis() - lastHb > 15000) {
+        lastHb = millis();
+        logt("hb", "up=%lus heap=%u min=%u rssi=%d modo=%d tx=%lu ord=%lu loopmax=%luus",
+             millis() / 1000, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
+             WiFi.RSSI(), g_modo, (unsigned long)g_unoTx, (unsigned long)g_orders,
+             (unsigned long)g_loopMaxUs);
+        g_loopMaxUs = 0;
+    }
+    unsigned long dLoop = micros() - tLoop;
+    if (dLoop > g_loopMaxUs) g_loopMaxUs = dLoop;
     delay(2);
 }
