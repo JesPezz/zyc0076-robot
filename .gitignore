@@ -9,3 +9,7 @@ app/build/
 # La clave de firma NO se versiona (repo publico): vive en PCHOME y en
 # Nextcloud > Escritorio > zyc0076-keys
 app/key.jks
+# Fotos de exploracion y logs de sesion (tools/robot.ps1 los genera)
+logs/
+# Firma v2 del APK que deja apksigner; no aporta nada al repo
+*.idsig
