@@ -10,7 +10,7 @@ El portátil (WSL) tarda ~56 min y se traba; PCHOME tarda **~6 min**.
 - SSH (reglas del AGENTS global):
   `ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -i ~/.ssh/servidor_opencode jespe@192.168.1.122`
   (shell = cmd.exe; si no responde → Wake-on-LAN, ver AGENTS global)
-- Árbol en PCHOME: `C:\Users\jespe\Desktop\chuyito\robot` (clon público desde GitHub)
+- Árbol en PCHOME: `C:\Users\jespe\chuyito\robot` (clon público desde GitHub)
 - PlatformIO: `C:\Users\jespe\AppData\Local\Programs\Python\Python313\Scripts\pio.exe` = **6.1.19** (la que pide README)
   NO usar `C:\Python314\Scripts\pio.exe` (6.2, rompe el build)
 - git está en el PATH de PCHOME ✓ (lo exige pioarduino)
@@ -19,7 +19,7 @@ Build (desde WSL, sesión larga):
 
 ```
 setsid ssh -i ~/.ssh/servidor_opencode jespe@192.168.1.122 \
-  "cd /d C:\Users\jespe\Desktop\chuyito\robot\esp32cam && C:\Users\jespe\AppData\Local\Programs\Python\Python313\Scripts\pio.exe run -e esp32cam" \
+  "cd /d C:\Users\jespe\chuyito\robot\esp32cam && C:\Users\jespe\AppData\Local\Programs\Python\Python313\Scripts\pio.exe run -e esp32cam" \
   > /tmp/build_pch.log 2>&1 < /dev/null & disown
 ```
 
@@ -31,7 +31,7 @@ git-ignored: un `git clone` en PCHOME **no los trae** y el build falla con
 
 ```
 scp -i ~/.ssh/servidor_opencode -r esp32cam/components esp32cam/external \
-    jespe@192.168.1.122:"C:/Users/jespe/Desktop/chuyito/robot/esp32cam/"
+    jespe@192.168.1.122:"C:/Users/jespe/chuyito/robot/esp32cam/"
 ```
 
 También `esp32cam/sdkconfig.esp32cam` si se tocó (garantiza misma config).
@@ -90,7 +90,7 @@ El binario NUNCA puede pasar de **1.572.864 B** = 1,5 MB = slot `ota_0` (`0x1800
 
 ## App Android (APK) — se actualiza a sí misma
 
-- Compilar en PCHOME: `cd /d C:\Users\jespe\Desktop\chuyito\robot\app && build_apk.bat`
+- Compilar en PCHOME: `cd /d C:\Users\jespe\chuyito\robot\app && build_apk.bat`
   (aapt2 + javac + d8 + zipalign + apksigner, sin Gradle) → `app/robot.apk`.
 - **La clave de firma NO se versiona** (el repo es público). Vive en PCHOME
   (`app/key.jks`) y en Nextcloud › Escritorio › `zyc0076-keys/app-key.jks`
