@@ -44,6 +44,13 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_MAX_CERTS=3
 CONFIG_MBEDTLS_ERROR_STRINGS=n
+# Buferes de registro TLS. Con 16 KB el handshake pide un bloque contiguo que la
+# RAM interna fragmentada no da (MBEDTLS_ERR_SSL_ALLOC_FAILED, -32512): el OTA
+# por GitHub fallaba. 8 KB de entrada cubren la cadena de GitHub y 2 KB de
+# salida mas que sobran para peticiones GET.
+CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=8192
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=2048
+
 # Solo las curvas que usan GitHub y Let's Encrypt
 CONFIG_MBEDTLS_ECP_DP_SECP256R1_ENABLED=y
 CONFIG_MBEDTLS_ECP_DP_CURVE25519_ENABLED=y

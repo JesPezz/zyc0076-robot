@@ -315,7 +315,7 @@ static void otaBegin() {
 // Al arrancar se consulta el ultimo release de GitHub; si su tag es mayor que
 // FW_VERSION se descarga el asset GH_ASSET y se flashea. No hace falta cable ni
 // subir nada al dispositivo: basta publicar un release nuevo.
-#define FW_VERSION "1.39"
+#define FW_VERSION "1.40"
 #define GH_REPO "JesPezz/zyc0076-robot"
 #define GH_ASSET "firmware.bin"
 #define UNO_ASSET_HEX "uno.hex"   // sketch del UNO ya compilado
@@ -433,6 +433,10 @@ static void otaDesdeRelease() {
     }
 
     logt("ota", "actualizando desde %s", url.c_str());
+    logt("ota", "antes del TLS: heap=%u max=%u int_max=%u psram=%u", (unsigned)ESP.getFreeHeap(),
+         (unsigned)ESP.getMaxAllocHeap(),
+         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL),
+         (unsigned)ESP.getFreePsram());
     unoSend(O_STOP);  // el UNO mantiene la ultima orden: parar antes del bloqueo
     g_order = O_STOP;
     gestoOta();       // aviso: empieza la actualizacion
@@ -1041,14 +1045,20 @@ static void handleLogs() {
 // GET /diag -> contadores en JSON: para ver de un golpe si el robot esta vivo,
 // si el UNO contesta y si se perdieron lineas del log.
 static void handleDiag() {
-    char b[384];
+    char b[512];
+    // int_max / psram: el TLS de mbedTLS necesita un bloque contiguo de 16 KB si
+    // MBEDTLS_EXTERNAL_MEM_ALLOC no esta activo. Sin estos dos numeros no se
+    // puede saber desde fuera si el OTA va a fallar por fragmentacion.
     snprintf(b, sizeof(b),
              "{\"fw\":\"%s\",\"uptime_s\":%lu,\"arranques\":%lu,\"heap\":%u,\"heap_min\":%u,"
+             "\"int_max\":%u,\"psram\":%u,\"largest\":%u,"
              "\"loop_max_us\":%lu,\"wifi\":%d,\"rssi\":%d,\"ssid\":\"%s\",\"ip\":\"%s\","
              "\"ordenes\":%lu,\"uno_tx\":%lu,\"wifi_enlaces\":%lu,\"log_drop\":%u,"
              "\"log_ram\":%lu,\"uno_ver\":\"%s\",\"dist_cm\":%d}",
              FW_VERSION, millis() / 1000, (unsigned long)g_bootN,
              (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL),
+             (unsigned)ESP.getFreePsram(), (unsigned)ESP.getMaxAllocHeap(),
              (unsigned long)g_loopMaxUs, (int)WiFi.status(), WiFi.RSSI(),
              WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(),
              (unsigned long)g_orders, (unsigned long)g_unoTx,
