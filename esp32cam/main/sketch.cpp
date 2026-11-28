@@ -502,8 +502,8 @@ static int g_modo = 0;
 // Asi se puede seguir el robot en una prueba real sin conectarle nada.
 #include <stdarg.h>
 #define LOG_SZ 4096          // anillo RTC: la RAM lenta son 8 KB y la comparte la radio
-#define LOGRAM_SZ 20480      // anillo RAM: cubre una prueba completa (va en el heap)
-#define LOGQ_SZ 4096         // cola del sink TCP (si el lector no da abasto, se descarta)
+#define LOGRAM_SZ 8192       // anillo RAM: ultimos ~1 min (heap del robot ronda 27 KB)
+#define LOGQ_SZ 2048         // cola del sink TCP (si el lector no da abasto, se descarta)
 #define LOG_MAGIC 0x5A434C47u
 
 RTC_NOINIT_ATTR static char g_log[LOG_SZ];
