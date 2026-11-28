@@ -18,6 +18,7 @@
 #include "web.h"
 #include <Preferences.h>  // copia del log a NVS cuando el arranque viene de un crash
 #include <strings.h>      // strncasecmp del handshake WebSocket
+#include <esp_heap_caps.h>  // buffers de log en PSRAM
 #include <mbedtls/sha1.h>    // Sec-WebSocket-Accept (ya enlazado por el TLS)
 #include <mbedtls/base64.h>
 #include <freertos/FreeRTOS.h>
@@ -520,9 +521,17 @@ static uint16_t g_logQDrop;
 static volatile bool g_logCliOn = false;   // hay alguien escuchando en el 83
 static portMUX_TYPE g_logMux = portMUX_INITIALIZER_UNLOCKED;
 
+// En PSRAM siempre: en la RAM interna dejan al robot con ~19 KB y el handshake TLS
+// de mbedTLS se queda sin memoria (err=-32512). Aqui sobran 4 MB.
+static char* logAlloc(uint32_t n) {
+    char* p = (char*)heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!p) p = (char*)heap_caps_malloc(n, MALLOC_CAP_8BIT);
+    return p;
+}
+
 static void logBufsInit() {
-    if (!g_logRam) g_logRam = (char*)malloc(LOGRAM_SZ);
-    if (!g_logQ) g_logQ = (char*)malloc(LOGQ_SZ);
+    if (!g_logRam) g_logRam = logAlloc(LOGRAM_SZ);
+    if (!g_logQ) g_logQ = logAlloc(LOGQ_SZ);
 }
 
 static void logRingPush(char* buf, uint32_t sz, uint32_t* head, uint32_t* len, const char* s, int n) {
