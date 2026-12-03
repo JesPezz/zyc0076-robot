@@ -1,4 +1,9 @@
 #include    <Servo.h>
+#include    <Wire.h>
+
+// INA219 (tension/corriente del pack): I2C por A4=SDA y A5=SCL, que estan
+// libres porque los sensores de linea usan A0-A2. Alimentado a 5 V del shield.
+#define INA_ADDR 0x40
 
 // servo control pin
 #define MOTOR_PIN           9
@@ -55,6 +60,10 @@ byte order = Stop;
 char model_var = 0;
 int UT_distance = 0;
 
+uint16_t bat_mv = 0;      // tension del pack en mV (0 = no hay INA o no responde)
+int16_t  bat_ma = 0;      // corriente en mA (negativa = cargando)
+bool bat_baja = false;    // pack hundido: no se mueve hasta rearmar
+
 void setup()
 {
     Serial.setTimeout(10);
@@ -78,12 +87,54 @@ void setup()
 
     MOTORservo.write(angle);
 
+    inaInit();
+
     Motor(Stop, 0);
+}
+
+// Config + calibracion del INA219. Va en el positivo del pack (shunt de 0,1 ohm
+// entre VIN+ y VIN-), asi que la corriente es la del robot entero.
+void inaInit()
+{
+    Wire.begin();
+    Wire.beginTransmission(INA_ADDR);   // 32 V, +-320 mV, 12 bits, continuo
+    Wire.write(0x00); Wire.write(0x39); Wire.write(0x9F);
+    Wire.endTransmission();
+    Wire.beginTransmission(INA_ADDR);   // calibracion: LSB de corriente = 100 uA
+    Wire.write(0x05); Wire.write(0x10); Wire.write(0x00);
+    Wire.endTransmission();
+}
+
+static uint16_t inaReg(uint8_t reg)
+{
+    Wire.beginTransmission(INA_ADDR);
+    Wire.write(reg);
+    if (Wire.endTransmission(false) != 0) return 0xFFFF;
+    if (Wire.requestFrom((uint8_t)INA_ADDR, (uint8_t)2) != 2) return 0xFFFF;
+    uint16_t v = (uint16_t)Wire.read() << 8;
+    v |= Wire.read();
+    return v;
+}
+
+// Lee el pack cada 500 ms y corta los motores si se hunde. 6,2 V son 3,1 V por
+// celda: por debajo la caida de tension se lleva el Arduino y las celdas sufren.
+void bateria()
+{
+    static unsigned long last = 0;
+    if (millis() - last < 500) return;
+    last = millis();
+    uint16_t bus = inaReg(0x02);
+    if (bus == 0xFFFF) return;                    // sin INA: se ignora
+    bat_mv = (bus >> 3) * 4;                      // LSB = 4 mV
+    bat_ma = (int16_t)(inaReg(0x04)) / 10;        // LSB = 100 uA -> mA
+    if (bat_mv < 6000) bat_mv = 0;                // lectura absurda: se descarta
+    if (bat_mv && bat_mv < 6200) { bat_baja = true; Motor(Stop, 0); }
 }
 
 void loop()
 {
     RXpack_func();
+    bateria();
     switch (model_var)
     {
     case 0:
@@ -367,6 +418,7 @@ void motorcenter() //servo
 }
 void Motor(int Dir, int Speed)      // motor drive
 {
+    if (bat_baja && Dir != Stop) Dir = Stop;   // pack hundido: no se mueve
     digitalWrite(EN_PIN, LOW);
     analogWrite(PWM1_PIN, Speed);
     analogWrite(PWM2_PIN, Speed);
@@ -402,13 +454,17 @@ void reportSensors()
     last = millis();
     Serial.print(F("D:"));
     Serial.print((int)SR04(Trig_PIN, Echo_PIN));
-    Serial.println(F(" V6"));  // marca de version: se ve en el conteo de bytes de /unoprobe
+    Serial.println(F(" V7"));  // marca de version: se ve en el conteo de bytes de /unoprobe
     Serial.print(F("L:"));
     Serial.print(analogRead(LEFT_LINE_TRACJING));
     Serial.print(F(","));
     Serial.print(analogRead(CENTER_LINE_TRACJING));
     Serial.print(F(","));
     Serial.println(analogRead(RIGHT_LINE_TRACJING));
+    Serial.print(F("B:"));
+    Serial.print(bat_mv);
+    Serial.print(F(","));
+    Serial.println(bat_ma);
 }
 
 void RXpack_func()  //Receive data

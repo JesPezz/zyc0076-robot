@@ -302,6 +302,7 @@ static void wifiRetry() {
     WiFi.mode(WIFI_STA);
     delay(100);
     WiFi.begin(n2.ssid, n2.pass);
+    WiFi.setSleep(false);  // v1.42: setSleep no sobrevive al disconnect/mode de arriba
     logt("wifi", "reintento %u/%d con %s", (unsigned)g_netTries, WIFI_TRIES_PER_NET, n2.ssid);
 }
 
@@ -315,7 +316,7 @@ static void otaBegin() {
 // Al arrancar se consulta el ultimo release de GitHub; si su tag es mayor que
 // FW_VERSION se descarga el asset GH_ASSET y se flashea. No hace falta cable ni
 // subir nada al dispositivo: basta publicar un release nuevo.
-#define FW_VERSION "1.41"
+#define FW_VERSION "1.42"
 #define GH_REPO "JesPezz/zyc0076-robot"
 #define GH_ASSET "firmware.bin"
 #define UNO_ASSET_HEX "uno.hex"   // sketch del UNO ya compilado
@@ -499,6 +500,8 @@ static bool validOrder(int o) {
 static int g_distCm = -1;
 static char g_unoVer[8] = "";          // marcador de version del sketch del UNO ("V2")
 static int g_line[3] = {-1, -1, -1};   // sensores de linea A0/A1/A2 del UNO
+static int g_batMv = 0;                // tension del pack en mV (0 = sin lectura)
+static int g_batMa = 0;                // corriente en mA (negativa = cargando)
 static int g_modo = 0;
 
 // --- registro: anillo en RAM RTC (sobrevive a los reinicios) + anillo en RAM (la
@@ -704,6 +707,11 @@ static void sonarRead() {
                 if (sscanf(line.c_str() + 2, "%d,%d,%d", &a, &b, &d) == 3) {
                     g_line[0] = a; g_line[1] = b; g_line[2] = d;
                 }
+            } else if (line.startsWith("B:")) {   // INA219 del UNO (v1.42)
+                int mv, ma;
+                if (sscanf(line.c_str() + 2, "%d,%d", &mv, &ma) == 2) {
+                    g_batMv = mv; g_batMa = ma;
+                }
             }
             // traza del enlace con el UNO: como mucho una linea por segundo, para
             // que el anillo no se llene con el sonar a 10 Hz
@@ -726,7 +734,7 @@ static void handleDist() {
 // 43,512,610,498: distancia en cm y las tres lecturas de linea (A0,A1,A2)
 static void handleSens() {
     char buf[48];
-    snprintf(buf, sizeof(buf), "%d,%d,%d,%d", g_distCm, g_line[0], g_line[1], g_line[2]);
+    snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d", g_distCm, g_line[0], g_line[1], g_line[2], g_batMv, g_batMa);
     uiServer.send(200, "text/plain", buf);
 }
 
@@ -900,7 +908,7 @@ static void wsPoll() {
     if (wsEstado != 2) return;
     if (millis() - wsLastPush >= 300) {
         char b[48];
-        snprintf(b, sizeof(b), "s=%d,%d,%d,%d", g_distCm, g_line[0], g_line[1], g_line[2]);
+        snprintf(b, sizeof(b), "s=%d,%d,%d,%d,%d,%d", g_distCm, g_line[0], g_line[1], g_line[2], g_batMv, g_batMa);
         wsEnviar(1, b);
         wsLastPush = millis();
     }

@@ -156,6 +156,12 @@ function pintaSens(t){
   var p=t.replace(/^s=/,'').split(',');
   var d=(p[0]>=0)?(p[0]+' cm'):'--';
   dst.textContent=(p.length>3 && p[1]>=0)?(d+' | L'+p[1]+' C'+p[2]+' R'+p[3]):d;
+  // v1.42: INA219 del UNO (mV y mA). Sin UNO responde -1 y no se pinta.
+  if(p.length>5 && p[4]>0){
+    var v=(p[4]/1000).toFixed(2);
+    var a=(p[5]/1000).toFixed(2);
+    dst.textContent+=' | bat '+v+' V '+a+' A'+(p[4]<6400?' ¡BAJA!':'');
+  }
 }
 setInterval(function(){
   if(wsOk)return;
