@@ -316,7 +316,7 @@ static void otaBegin() {
 // Al arrancar se consulta el ultimo release de GitHub; si su tag es mayor que
 // FW_VERSION se descarga el asset GH_ASSET y se flashea. No hace falta cable ni
 // subir nada al dispositivo: basta publicar un release nuevo.
-#define FW_VERSION "1.42"
+#define FW_VERSION "1.43"
 #define GH_REPO "JesPezz/zyc0076-robot"
 #define GH_ASSET "firmware.bin"
 #define UNO_ASSET_HEX "uno.hex"   // sketch del UNO ya compilado
@@ -1554,6 +1554,8 @@ void loop() {
         otaBegin();
         httpBegin();
         logf("wifi: enlace tardio %s ip=%s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+        otaDesdeRelease();  // v1.43: con enlace tardio el OTA del setup() nunca corrio
+        unoDesdeRelease();
     }
 
     if (WiFi.status() == WL_CONNECTED) { ArduinoOTA.handle(); uiServer.handleClient(); wsPoll(); }
