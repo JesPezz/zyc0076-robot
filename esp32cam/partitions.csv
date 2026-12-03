@@ -1,0 +1,10 @@
+# Tabla de particiones del ZYC0076 (ESP32-CAM, 4 MB).
+# OTA obligatorio: el firmware se actualiza desde los releases de GitHub y
+# necesita otadata + dos slots de app. Sin esto el build usa la tabla por
+# defecto (factory de 1 MB) y una app de 1,44 MB no arranca (bucle SW_RESET).
+# Name,     Type, SubType, Offset,   Size
+nvs,        data, nvs,     0x9000,   0x4000
+otadata,    data, ota,     0xd000,   0x2000
+phy_init,   data, phy,     0xf000,   0x1000
+ota_0,      app,  ota_0,   0x10000,  0x180000
+ota_1,      app,  ota_1,   0x190000, 0x180000
