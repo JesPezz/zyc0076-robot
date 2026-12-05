@@ -316,7 +316,7 @@ static void otaBegin() {
 // Al arrancar se consulta el ultimo release de GitHub; si su tag es mayor que
 // FW_VERSION se descarga el asset GH_ASSET y se flashea. No hace falta cable ni
 // subir nada al dispositivo: basta publicar un release nuevo.
-#define FW_VERSION "1.43"
+#define FW_VERSION "1.44"
 #define GH_REPO "JesPezz/zyc0076-robot"
 #define GH_ASSET "firmware.bin"
 #define UNO_ASSET_HEX "uno.hex"   // sketch del UNO ya compilado
@@ -902,6 +902,10 @@ static void wsPoll() {
     while (wsCli.available() && wsInLen < sizeof(wsIn)) wsIn[wsInLen++] = (uint8_t)wsCli.read();
     size_t usado;
     while (wsEstado == 2 && (usado = wsTrama()) > 0) {
+        // v1.44: wsTrama() llama a wsCerrar() (que pone wsInLen=0) y aun asi
+        // devuelve los bytes que habia; restarlos dejaba wsInLen bajo cero y el
+        // memmove se llevaba por delante el chip (panic al cerrar la pagina).
+        if (usado > wsInLen) { wsInLen = 0; break; }
         wsInLen -= usado;
         memmove(wsIn, wsIn + usado, wsInLen);
     }
