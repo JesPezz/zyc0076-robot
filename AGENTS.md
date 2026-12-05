@@ -104,16 +104,34 @@ El binario NUNCA puede pasar de **1.572.864 B** = 1,5 MB = slot `ota_0` (`0x1800
   comparando el `versionName` del APK bajado con el instalado.
 - La clave antigua (la que se commiteó por error) está **quemada**: no usarla.
 
-## Grabar el ESP32 por USB (lo fiable)
+## Grabar el ESP32 por USB (lo fiable: el navegador)
+
+**Método que funciona a la primera** (3-dic-2026, tras 60+ fallos con esptool por
+CLI): el flasher web **https://espboards.dev/tools/program/** con un **binario
+fusionado** y **dirección `0`**. No hace falta puente IO0→GND, ni secuencia BOOT,
+ni nada: su auto-reset por DTR/RTS sí baja IO0 y EN. No marcar «borrar flash»
+(borra bootloader y tabla). Tras grabar: desenchufar y reenchufar el USB.
+
+Fusionar en PCHOME (~1,58 MB, cabe en 4 MB):
+
+```
+esptool.exe --chip esp32 merge-bin -o firmware_full.bin --flash-mode dio \
+  --flash-freq 40m --flash-size 4MB \
+  0x1000 bootloader.bin 0x8000 partitions.bin 0x10000 firmware.bin
+```
+
+**Solo si no hay navegador**, por CLI (esptool):
 
 ```
 python3 -m esptool --chip esp32 -p /dev/ttyUSB0 -b 460800 write_flash 0x10000 <bin>
 ```
 
-~24 s, hash verificado. **Quitar antes el pack del BAT**: el UNO habla por la misma
-UART0 y esptool falla con `Invalid head of packet (0xA5): Possible serial noise or
-corruption`. Si al terminar el chip se queda en modo descarga (0 bytes por serie),
-se arranca con un pulso RTS (`rts=True; sleep(0.3); rts=False`) o el botón RESET.
+Aquí el auto-reset **no** funciona con estos dongles CH340: hay que puentear
+**IO0→GND y hacer ciclo de corriente** (el `RESET` de la base tampoco sirve si el
+módulo lleva el pin **EN** aislado, porque RESET = EN). Y **quitar antes el pack del
+BAT**: el UNO habla por la misma UART0 y esptool falla con `Invalid head of packet
+(0xA5): Possible serial noise or corruption`. Si al terminar el chip se queda en modo
+descarga (0 bytes por serie), se arranca con un pulso RTS o el botón RESET.
 La OTA por WiFi (`POST /update`) solo sirve de emergencia: a −60 dBm muere a mitad.
 
 ## Último recurso: compilar en el portátil
