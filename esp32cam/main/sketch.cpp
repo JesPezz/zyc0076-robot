@@ -316,7 +316,7 @@ static void otaBegin() {
 // Al arrancar se consulta el ultimo release de GitHub; si su tag es mayor que
 // FW_VERSION se descarga el asset GH_ASSET y se flashea. No hace falta cable ni
 // subir nada al dispositivo: basta publicar un release nuevo.
-#define FW_VERSION "1.44"
+#define FW_VERSION "1.45"
 #define GH_REPO "JesPezz/zyc0076-robot"
 #define GH_ASSET "firmware.bin"
 #define UNO_ASSET_HEX "uno.hex"   // sketch del UNO ya compilado
@@ -372,6 +372,7 @@ static bool githubGet(const String& url, String& body) {
         https.addHeader("User-Agent", "zyc0076");
         https.addHeader("Accept", "application/vnd.github+json");
         https.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);  // los assets viven en github.com y redirigen
+        https.setTimeout(10);  // v1.45: sin timeout, un GitHub mudo dejaba el arranque colgado en GET()
         int code = https.GET();
         if (code == HTTP_CODE_OK) {
             body = https.getString();
@@ -1536,8 +1537,8 @@ void setup() {
         tlsProbe();         // antes de la camara: aqui sobra heap
         otaBegin();
         httpBegin();
-        otaDesdeRelease();  // busca release solo al arrancar (antes de la camara: el TLS necesita heap)
-        unoDesdeRelease();  // si el ESP32 no se reinicio, mira si el UNO esta al dia
+        // v1.45: el chequeo OTA de arranque va en loop(), tras handleClient; si
+        // GitHub se cuelga ahi, el robot ya sirve HTTP en vez de quedarse en setup()
     }
     g_camOk = cameraInit();
     if (g_camOk) camBegin();
@@ -1548,6 +1549,7 @@ void loop() {
     unsigned long tLoop = micros();
     if (BP32.update()) processControllers();
     sonarRead();  // distancia del UNO (linea "D:<cm>")
+    static bool otaBoot = false;  // v1.45: chequeo OTA de arranque, una sola vez y ya en loop()
 
     // v1.35: si el arranque no encontro red, se reintenta aqui sin bloquear. Al
     // primer enlace tardio hay que levantar los servidores, que en setup() no se
@@ -1558,11 +1560,17 @@ void loop() {
         otaBegin();
         httpBegin();
         logf("wifi: enlace tardio %s ip=%s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
-        otaDesdeRelease();  // v1.43: con enlace tardio el OTA del setup() nunca corrio
-        unoDesdeRelease();
+        // v1.45: el chequeo OTA se hace abajo, tras handleClient (vale tambien en enlace tardio)
     }
 
     if (WiFi.status() == WL_CONNECTED) { ArduinoOTA.handle(); uiServer.handleClient(); wsPoll(); }
+
+    // v1.45: chequeo OTA de arranque una sola vez, con los servidores ya atendiendo
+    if (WiFi.status() == WL_CONNECTED && !otaBoot && millis() > 8000) {
+        otaBoot = true;
+        otaDesdeRelease();
+        unoDesdeRelease();
+    }
 
     // reafirma la ultima orden (el UNO la mantiene en bucle)
     static unsigned long last = 0;
